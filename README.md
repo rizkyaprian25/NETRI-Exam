@@ -82,6 +82,19 @@ flutter test
 flutter run
 ```
 
+### Build Rilis APK & Portal Unduhan Resmi
+
+1. **Bangun & Verifikasi APK Rilis (`v1+v2+v3`, ARM-only, Audit `aapt2` & `apksigner`):**
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/build_release.ps1
+   ```
+   Skrip ini otomatis menjalankan `flutter analyze`, `flutter test`, build APK rilis `armeabi-v7a` + `arm64-v8a` tanpa berkas `x86`/`x86_64`, melakukan `zipalign -p 4` dan penandatanganan `v1+v2+v3`, memverifikasi biner, serta memperbarui [`docs/release.json`](docs/release.json).
+
+2. **Publikasi Portal Unduhan HTTPS (GitHub Pages + GitHub Releases):**
+   - Buka repositori di GitHub &rarr; **Settings &rarr; Pages &rarr; Build and deployment** &rarr; pilih **Deploy from a branch**, lalu arahkan ke cabang `master` folder `/docs`.
+   - Buat rilis baru di **GitHub Releases** dengan tag `v1.2.1` (sesuai `versionName` di `pubspec.yaml`), lalu unggah berkas `build/app/outputs/flutter-apk/NETRI-Exam-v1.2.1.apk`.
+   - Halaman portal di `docs/index.html` otomatis mengambil tautan unduhan HTTPS terbaru serta menampilkan panduan instalasi per merek HP dan checksum SHA-256 resmi.
+
 ---
 
 ## 6. Lisensi & Hak Cipta

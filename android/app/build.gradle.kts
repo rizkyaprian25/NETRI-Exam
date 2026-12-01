@@ -16,6 +16,8 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "com.netri.exam.netri_exam"
     compileSdk = flutter.compileSdkVersion
+    // Gunakan build-tools 36.0.0 stabil (hindari preview 37.0.0 agar parser paket OEM lama lebih kompatibel)
+    buildToolsVersion = "36.0.0"
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -41,6 +43,8 @@ android {
         jniLibs {
             // Kompresi pustaka native agar diekstrak bersih oleh PackageInstaller Vivo/Oppo/Android 15
             useLegacyPackaging = true
+            // Hapus tuntas pustaka arsitektur PC/emulator (x86/x86_64) yang terbawa dari dependensi AAR agar ABI 100% murni ARM
+            excludes += listOf("**/x86/**", "**/x86_64/**", "lib/x86/**", "lib/x86_64/**")
         }
     }
 

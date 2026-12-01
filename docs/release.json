@@ -1,0 +1,20 @@
+{
+    "appName":  "Exam NETRI",
+    "packageId":  "com.netri.exam.netri_exam",
+    "versionName":  "1.2.1",
+    "versionCode":  3,
+    "minAndroid":  "Android 7.0+ (API 24)",
+    "targetSdk":  34,
+    "abis":  [
+                 "arm64-v8a",
+                 "armeabi-v7a"
+             ],
+    "fileName":  "NETRI-Exam-v1.2.1.apk",
+    "sizeBytes":  26371542,
+    "sizeMb":  25.1,
+    "apkSha256":  "f3c1797e1fa45e72b772fa808b38c1795cecb07df9068b7abb56fc67ed3e10af",
+    "certSha256":  "aba74186560f1b78249986bf767c804ac0476fdedef80774d6f71f088b4a115e",
+    "releaseDate":  "2026-12-01",
+    "downloadUrl":  "https://github.com/rizkyaprian25/NETRI-Exam/releases/download/v1.2.1/NETRI-Exam-v1.2.1.apk",
+    "releasesPageUrl":  "https://github.com/rizkyaprian25/NETRI-Exam/releases"
+}
