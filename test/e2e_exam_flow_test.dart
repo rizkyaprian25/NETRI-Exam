@@ -622,5 +622,107 @@ void main() {
         expect(find.text('Mode Ujian Ketat (Anti-Curang)'), findsOneWidget);
       },
     );
+
+    test(
+      'Validasi Whitelist Domain Regional Google & Pre-Resolve Tautan Ujian',
+      () async {
+        final allowed = ApiClient.defaultAllowedExamDomains;
+
+        // Domain formulir, autentikasi regional Indonesia, & consent Google wajib diizinkan
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://forms.gle/abc123XYZ',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isTrue,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://docs.google.com/forms/d/e/1FAIpQLSdTest/viewform',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isTrue,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://www.google.co.id/accounts/SetOSID?continue=https://docs.google.com',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isTrue,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://consent.google.com/m?continue=https://docs.google.com',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isTrue,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://accounts.youtube.com/accounts/CheckConnection',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isTrue,
+        );
+
+        // Halaman beranda/pencarian Google Search & situs luar tetap diblokir ketat pada main-frame
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://www.google.co.id/',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isFalse,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://www.google.co.id/search?q=kunci+jawaban',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isFalse,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://www.google.com/search?q=kunci+jawaban',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isFalse,
+        );
+        expect(
+          ExamSessionScreen.isNavigationAllowed(
+            'https://youtube.com/watch?v=123',
+            isMainFrame: true,
+            allowedDomains: allowed,
+          ),
+          isFalse,
+        );
+
+        // Pre-resolve menjaga URL Google Form penuh tanpa mengubahnya & aman fallback di flutter test
+        const fullFormUrl =
+            'https://docs.google.com/forms/d/e/1FAIpQLSdTest/viewform';
+        expect(
+          await ApiClient().resolveShortExamUrl(
+            fullFormUrl,
+            allowedDomains: allowed,
+          ),
+          equals(fullFormUrl),
+        );
+        const shortFormUrl = 'https://forms.gle/sampleTest123';
+        expect(
+          await ApiClient().resolveShortExamUrl(
+            shortFormUrl,
+            allowedDomains: allowed,
+          ),
+          equals(shortFormUrl),
+        );
+      },
+    );
   });
 }

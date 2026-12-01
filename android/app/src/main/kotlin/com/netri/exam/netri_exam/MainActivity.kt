@@ -67,13 +67,25 @@ class MainActivity : FlutterActivity() {
         stopAlarmSound()
     }
 
-    // Loop pengawas berkala (setiap 1000ms) untuk mengunci kecerahan 100%, volume 100%, dan memantau status Lock Task
+    // Loop pengawas berkala (setiap 2000ms) untuk menjaga kecerahan, volume, system bars, dan status Lock Task secara hemat CPU
     private val lockdownEnforcerRunnable = object : Runnable {
         override fun run() {
             if (isLockdownActive) {
                 enforceMaxBrightness()
                 enforceMaxVolume()
-                applyImmersiveMode()
+
+                // Hanya sembunyikan ulang system bars jika terdeteksi muncul agar WebView dan Flutter tidak relayout berulang
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        val insets = window.decorView.rootWindowInsets
+                        val barsVisible = insets?.isVisible(
+                            WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
+                        ) ?: false
+                        if (barsVisible) {
+                            applyImmersiveMode()
+                        }
+                    } catch (e: Exception) {}
+                }
 
                 val pinnedNow = isInLockTaskMode()
                 if (pinnedNow) {
@@ -84,7 +96,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 notifyFlutterStateIfChanged()
-                mainHandler.postDelayed(this, 1000)
+                mainHandler.postDelayed(this, 2000)
             }
         }
     }
@@ -299,8 +311,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun enableLockdown() {
+        val alreadyPinned = isInLockTaskMode()
         isLockdownActive = true
-        wasPinnedOnce = false
+        // Pertahankan status wasPinnedOnce apabila layar baru saja disematkan dari dialog pra-ujian
+        wasPinnedOnce = alreadyPinned
         lastReportedPinned = null
         lockdownStartTime = System.currentTimeMillis()
         lastPinRequestTime = System.currentTimeMillis()
@@ -341,12 +355,14 @@ class MainActivity : FlutterActivity() {
                 } catch (e: Exception) {}
             }
 
-            // 6. Coba aktifkan Lock Task (Sematkan Layar) jika didukung HP
-            requestScreenPinning()
+            // 6. Aktifkan Lock Task hanya jika belum dalam kondisi disematkan (cegah panggilan ganda)
+            if (!alreadyPinned) {
+                requestScreenPinning()
+            }
 
-            // 7. Loop enforcer berkala
+            // 7. Loop enforcer berkala setiap 2000ms
             mainHandler.removeCallbacks(lockdownEnforcerRunnable)
-            mainHandler.postDelayed(lockdownEnforcerRunnable, 1000)
+            mainHandler.postDelayed(lockdownEnforcerRunnable, 2000)
         }
     }
 
@@ -418,8 +434,11 @@ class MainActivity : FlutterActivity() {
         runOnUiThread {
             try {
                 val layoutParams = window.attributes
-                layoutParams.screenBrightness = 1.0f
-                window.attributes = layoutParams
+                // Hanya perbarui window attributes bila nilainya berubah agar tidak memicu relayoutWindow terus-menerus
+                if (layoutParams.screenBrightness != 1.0f) {
+                    layoutParams.screenBrightness = 1.0f
+                    window.attributes = layoutParams
+                }
             } catch (e: Exception) {}
         }
     }
@@ -436,12 +455,18 @@ class MainActivity : FlutterActivity() {
 
             try {
                 val maxMusic = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusic, 0)
+                // Hanya setel volume musik jika belum maksimal untuk menghemat Binder IPC
+                if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) < maxMusic) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusic, 0)
+                }
             } catch (e: Exception) {}
 
             try {
                 val maxAlarm = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, maxAlarm, 0)
+                // Hanya setel volume alarm jika belum maksimal untuk menghemat Binder IPC
+                if (audioManager.getStreamVolume(AudioManager.STREAM_ALARM) < maxAlarm) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_ALARM, maxAlarm, 0)
+                }
             } catch (e: Exception) {}
         } catch (e: Exception) {}
     }

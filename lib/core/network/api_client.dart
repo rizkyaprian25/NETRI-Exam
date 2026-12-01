@@ -20,7 +20,11 @@ class ApiClient {
     'docs.google.com',
     'forms.google.com',
     'accounts.google.com',
+    'accounts.youtube.com',
+    'consent.google.com',
+    'consent.google.co.id',
     'google.com',
+    'google.co.id',
     'googleapis.com',
     'gstatic.com',
     'googleusercontent.com',
@@ -28,6 +32,7 @@ class ApiClient {
     'pki.goog',
     'recaptcha.net',
     'forms.gle',
+    'goo.gl',
     's.id',
     'gg.gg',
     'bit.ly',
@@ -121,6 +126,89 @@ class ApiClient {
       serverCurrentTime: now,
       allowedDomains: defaultAllowedExamDomains,
     );
+  }
+
+  /// Mengurai tautan pendek (forms.gle, goo.gl, s.id, gg.gg, bit.ly) ke URL tujuan final sebelum dimuat WebView
+  Future<String> resolveShortExamUrl(
+    String rawUrl, {
+    required List<String> allowedDomains,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return rawUrl;
+    }
+
+    final initialUri = Uri.tryParse(rawUrl);
+    if (initialUri == null || initialUri.host.isEmpty) {
+      return rawUrl;
+    }
+
+    final initialHost = initialUri.host.toLowerCase();
+    const shortenerHosts = <String>{
+      'forms.gle',
+      'goo.gl',
+      's.id',
+      'gg.gg',
+      'bit.ly',
+    };
+
+    // Jika sudah langsung mengarah ke docs/forms atau bukan tautan pemendek HTTP, kembalikan langsung
+    if (initialHost == 'docs.google.com' ||
+        initialHost == 'forms.google.com' ||
+        !shortenerHosts.any((d) => initialHost == d || initialHost.endsWith('.$d'))) {
+      return rawUrl;
+    }
+
+    final client = HttpClient()..connectionTimeout = timeout;
+    var currentUri = initialUri;
+    try {
+      for (var hop = 0; hop < 5; hop++) {
+        final request = await client.getUrl(currentUri).timeout(timeout);
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.userAgentHeader,
+          'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+        );
+
+        final response = await request.close().timeout(timeout);
+        // Habiskan stream secara aman agar koneksi HTTP dapat ditutup bersih
+        await response.drain<void>().catchError((_) {});
+
+        final isRedirect = response.statusCode == 301 ||
+            response.statusCode == 302 ||
+            response.statusCode == 303 ||
+            response.statusCode == 307 ||
+            response.statusCode == 308;
+        if (!isRedirect) {
+          break;
+        }
+
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (location == null || location.trim().isEmpty) {
+          break;
+        }
+
+        final nextUri = currentUri.resolve(location.trim());
+        final nextScheme = nextUri.scheme.toLowerCase();
+        final nextHost = nextUri.host.toLowerCase();
+        final hostAllowed = allowedDomains.any(
+          (domain) => nextHost == domain || nextHost.endsWith('.$domain'),
+        );
+        if ((nextScheme != 'http' && nextScheme != 'https') || !hostAllowed) {
+          break;
+        }
+
+        currentUri = nextUri;
+        if (nextHost == 'docs.google.com' || nextHost == 'forms.google.com') {
+          break;
+        }
+      }
+      return currentUri.toString();
+    } catch (_) {
+      return rawUrl;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// Memeriksa ketersediaan akses internet nyata (khususnya saat terhubung ke Hotspot/Tethering)

@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../../contracts/models.dart';
 import '../../core/network/api_client.dart';
 import '../../core/theme/tokens.g.dart';
@@ -44,8 +45,11 @@ class ExamSessionScreen extends StatefulWidget {
     final host = uri.host.toLowerCase();
     final path = uri.path.toLowerCase();
 
-    // Blokir halaman pencarian umum Google Search agar siswa tidak mencari jawaban di WebView
-    if (host == 'google.com' || host == 'www.google.com') {
+    // Blokir halaman pencarian umum Google Search (.com dan .co.id) agar siswa tidak mencari jawaban di WebView
+    if (host == 'google.com' ||
+        host == 'www.google.com' ||
+        host == 'google.co.id' ||
+        host == 'www.google.co.id') {
       if (path.isEmpty ||
           path == '/' ||
           path.startsWith('/search') ||
@@ -74,7 +78,9 @@ class _ExamSessionScreenState extends State<ExamSessionScreen>
   Timer? _heartbeatTimer;
   Timer? _loadingWatchdogTimer;
   bool _isLoadingForm = true;
+  bool _hasCompletedInitialLoad = false;
   int _loadingProgress = 0;
+  String? _resolvedFormUrl;
   String? _webLoadError;
   ConnectionStatus _connectionStatus = ConnectionStatus.connected;
   bool _isLockDialogShowing = false;
@@ -149,120 +155,181 @@ class _ExamSessionScreenState extends State<ExamSessionScreen>
     };
   }
 
-  void _initWebView() {
+  Future<void> _initWebView() async {
     try {
-      final controller = WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setBackgroundColor(Colors.white)
-        // Gunakan User-Agent Chrome Mobile standar agar tidak ditahan anti-bot di IP Hotspot bersama
-        ..setUserAgent(
-          'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
-        )
-        ..setNavigationDelegate(
-          NavigationDelegate(
-            onPageStarted: (String url) {
-              if (!mounted) return;
-              setState(() {
-                _isLoadingForm = true;
-                _webLoadError = null;
-                _loadingProgress = 10;
-              });
-              _startLoadingWatchdog();
-              _checkIfFormSubmitted(url);
-            },
-            onProgress: (int progress) {
-              if (!mounted) return;
-              setState(() {
-                _loadingProgress = progress;
-                // Buka tampilan segera saat struktur utama formulir sudah siap di koneksi lambat
-                if (progress >= 80 && _isLoadingForm) {
-                  _isLoadingForm = false;
-                  _loadingWatchdogTimer?.cancel();
-                  _injectAntiCopyProtection();
-                }
-              });
-            },
-            onPageFinished: (String url) {
-              _loadingWatchdogTimer?.cancel();
-              if (!mounted) return;
-              setState(() {
-                _isLoadingForm = false;
-                _loadingProgress = 100;
-                _connectionStatus = ConnectionStatus.connected;
-              });
-              _injectAntiCopyProtection();
-              _checkIfFormSubmitted(url);
-            },
-            onWebResourceError: (WebResourceError error) {
-              // Abaikan error aset sekunder/ikon; hanya tangani kegagalan frame utama
-              if (error.isForMainFrame == false) return;
-              _loadingWatchdogTimer?.cancel();
-              if (!mounted) return;
-              final detail = error.description.trim().isNotEmpty
-                  ? error.description
-                  : 'Koneksi Hotspot terputus atau DNS tidak merespons';
-              setState(() {
-                _isLoadingForm = false;
-                _connectionStatus = ConnectionStatus.offline;
-                _webLoadError =
-                    'Gagal memuat lembar soal ($detail). Pastikan Hotspot memiliki kuota internet aktif lalu tekan Muat Ulang.';
-              });
-            },
-            onHttpError: (HttpResponseError error) {
-              final statusCode = error.response?.statusCode;
-              if (statusCode != null && statusCode >= 500) {
-                _loadingWatchdogTimer?.cancel();
-                if (!mounted) return;
-                setState(() {
-                  _isLoadingForm = false;
-                  _webLoadError =
-                      'Server formulir atau jaringan sedang bermasalah (HTTP $statusCode). Tekan Muat Ulang Soal untuk mencoba kembali.';
-                });
-              }
-            },
-            onNavigationRequest: (NavigationRequest request) {
-              final isAllowed = ExamSessionScreen.isNavigationAllowed(
-                request.url,
-                isMainFrame: request.isMainFrame,
-                allowedDomains: widget.session.allowedDomains,
-              );
+      final controller = WebViewController();
+      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      await controller.setBackgroundColor(Colors.white);
 
-              if (!isAllowed) {
-                debugPrint('[ExamNetriWebView] Navigasi luar diblokir: ${request.url}');
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Akses ke tautan luar dilarang selama ujian berlangsung.'),
-                      duration: Duration(seconds: 2),
-                    ),
-                  );
-                }
-                return NavigationDecision.prevent;
-              }
-              return NavigationDecision.navigate;
-            },
-          ),
+      // Konfigurasi khusus WebView Android agar kompatibel dengan redirect Google Forms & cookie login
+      if (controller.platform is AndroidWebViewController) {
+        final androidController = controller.platform as AndroidWebViewController;
+
+        // Wajib aktifkan cookie pihak ketiga (accounts.google.com <-> docs.google.com & reCAPTCHA)
+        final cookieManager = WebViewCookieManager();
+        if (cookieManager.platform is AndroidWebViewCookieManager) {
+          await (cookieManager.platform as AndroidWebViewCookieManager)
+              .setAcceptThirdPartyCookies(androidController, true);
+        }
+
+        await androidController.setUseWideViewPort(true);
+        await androidController.setMixedContentMode(
+          MixedContentMode.compatibilityMode,
         );
 
-      _webViewController = controller;
-      controller.loadRequest(Uri.parse(widget.session.formUrl));
-      _startLoadingWatchdog();
+        // Gunakan User-Agent asli mesin WebView HP siswa tanpa penanda '; wv' agar selalu mutakhir
+        final nativeUa = await androidController.getUserAgent();
+        if (nativeUa != null && nativeUa.isNotEmpty) {
+          final cleanUa = nativeUa
+              .replaceAll('; wv)', ')')
+              .replaceAll('; wv;', ';');
+          await controller.setUserAgent(cleanUa);
+        }
+      } else {
+        await controller.setUserAgent(
+          'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+        );
+      }
+
+      await controller.setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (String url) {
+            if (!mounted) return;
+            setState(() {
+              // Jangan tampilkan ulang tirai spinner setelah formulir awal berhasil tampil
+              if (!_hasCompletedInitialLoad) {
+                _isLoadingForm = true;
+                _loadingProgress = 10;
+              }
+              _webLoadError = null;
+            });
+            // Pertahankan batas waktu watchdog tanpa me-reset ulang tiap kali terjadi redirect
+            _startLoadingWatchdog(reset: false);
+            _checkIfFormSubmitted(url);
+          },
+          onProgress: (int progress) {
+            if (!mounted) return;
+            setState(() {
+              _loadingProgress = progress;
+              // Segera buka lembar soal saat struktur utama formulir sudah siap (>= 60%)
+              if (progress >= 60 && _isLoadingForm) {
+                _isLoadingForm = false;
+                _loadingWatchdogTimer?.cancel();
+                _injectAntiCopyProtection();
+              }
+            });
+          },
+          onPageFinished: (String url) {
+            _loadingWatchdogTimer?.cancel();
+            if (!mounted) return;
+            setState(() {
+              _isLoadingForm = false;
+              _hasCompletedInitialLoad = true;
+              _loadingProgress = 100;
+              _connectionStatus = ConnectionStatus.connected;
+            });
+            _injectAntiCopyProtection();
+            _checkIfFormSubmitted(url);
+          },
+          onWebResourceError: (WebResourceError error) {
+            // Abaikan error aset sekunder/ikon; hanya tangani kegagalan frame utama
+            if (error.isForMainFrame == false) return;
+            _loadingWatchdogTimer?.cancel();
+            if (!mounted) return;
+            final detail = error.description.trim().isNotEmpty
+                ? error.description
+                : 'Koneksi Hotspot terputus atau DNS tidak merespons';
+            setState(() {
+              _isLoadingForm = false;
+              _connectionStatus = ConnectionStatus.offline;
+              _webLoadError =
+                  'Gagal memuat lembar soal ($detail). Pastikan Hotspot memiliki kuota internet aktif lalu tekan Muat Ulang.';
+            });
+          },
+          onHttpError: (HttpResponseError error) {
+            final statusCode = error.response?.statusCode;
+            // Hanya hentikan pemuatan jika halaman soal utama gagal dimuat (>= 500 saat masih loading)
+            if (statusCode != null && statusCode >= 500 && _isLoadingForm) {
+              _loadingWatchdogTimer?.cancel();
+              if (!mounted) return;
+              setState(() {
+                _isLoadingForm = false;
+                _webLoadError =
+                    'Server formulir atau jaringan sedang bermasalah (HTTP $statusCode). Tekan Muat Ulang Soal untuk mencoba kembali.';
+              });
+            }
+          },
+          onSslAuthError: (SslAuthError error) {
+            error.cancel();
+            _loadingWatchdogTimer?.cancel();
+            if (!mounted) return;
+            setState(() {
+              _isLoadingForm = false;
+              _connectionStatus = ConnectionStatus.offline;
+              _webLoadError =
+                  'Koneksi HTTPS terhalang sertifikat keamanan tidak valid (HTTP/Captive Portal Hotspot atau jam HP tidak sinkron). '
+                  'Aktifkan tanggal & waktu otomatis pada HP lalu tekan Muat Ulang Soal.';
+            });
+          },
+          onNavigationRequest: (NavigationRequest request) {
+            final isAllowed = ExamSessionScreen.isNavigationAllowed(
+              request.url,
+              isMainFrame: request.isMainFrame,
+              allowedDomains: widget.session.allowedDomains,
+            );
+
+            if (!isAllowed) {
+              debugPrint('[ExamNetriWebView] Navigasi luar diblokir: ${request.url}');
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Akses ke tautan luar dilarang selama ujian berlangsung.'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              }
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+        ),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _webViewController = controller;
+      });
+
+      // Urai terlebih dahulu tautan pendek (forms.gle / s.id) ke URL Google Form final sebelum dimuat WebView
+      final resolvedUrl = await ApiClient().resolveShortExamUrl(
+        widget.session.formUrl,
+        allowedDomains: widget.session.allowedDomains,
+      );
+      if (!mounted) return;
+      _resolvedFormUrl = resolvedUrl;
+      _startLoadingWatchdog(reset: true);
+      await controller.loadRequest(Uri.parse(resolvedUrl));
     } catch (e) {
       debugPrint('[ExamNetriWebView] Mode fallback aktif: $e');
       _loadingWatchdogTimer?.cancel();
-      setState(() => _isLoadingForm = false);
+      if (mounted) {
+        setState(() => _isLoadingForm = false);
+      }
     }
   }
 
-  /// Timer pengawas pemuatan agar siswa tidak terjebak spinner selamanya saat jaringan Hotspot macet
-  void _startLoadingWatchdog() {
+  /// Timer pengawas pemuatan absolut 15 detik agar siswa tidak terjebak spinner saat redirect loop atau jaringan macet
+  void _startLoadingWatchdog({bool reset = false}) {
+    if (!reset && (_loadingWatchdogTimer?.isActive ?? false)) {
+      return;
+    }
     _loadingWatchdogTimer?.cancel();
     _loadingWatchdogTimer = Timer(const Duration(seconds: 15), () {
       if (!mounted || !_isLoadingForm) return;
       setState(() {
         _isLoadingForm = false;
         _webLoadError =
-            'Waktu pemuatan soal habis karena koneksi Hotspot lambat atau tidak stabil. '
+            'Waktu pemuatan soal habis karena koneksi Hotspot lambat atau tertahan pengalihan halaman. '
             'Periksa sinyal/kuota Hotspot Anda lalu tekan Muat Ulang Soal.';
       });
       _checkRealConnectionNow();
@@ -283,6 +350,7 @@ class _ExamSessionScreenState extends State<ExamSessionScreen>
     if (!mounted) return;
     setState(() {
       _webLoadError = null;
+      _hasCompletedInitialLoad = false;
       _isLoadingForm = _webViewController != null;
       _loadingProgress = 5;
       _connectionStatus = ConnectionStatus.reconnecting;
@@ -293,28 +361,31 @@ class _ExamSessionScreenState extends State<ExamSessionScreen>
     final controller = _webViewController;
     if (controller == null) return;
 
-    _startLoadingWatchdog();
+    final targetUrl = _resolvedFormUrl ?? widget.session.formUrl;
+    _startLoadingWatchdog(reset: true);
     try {
       final currentUrl = await controller.currentUrl();
       if (currentUrl == null ||
           currentUrl.isEmpty ||
           currentUrl == 'about:blank') {
-        await controller.loadRequest(Uri.parse(widget.session.formUrl));
+        await controller.loadRequest(Uri.parse(targetUrl));
       } else {
         await controller.reload();
       }
     } catch (_) {
       try {
-        await controller.loadRequest(Uri.parse(widget.session.formUrl));
+        await controller.loadRequest(Uri.parse(targetUrl));
       } catch (_) {}
     }
   }
 
-  /// Menyuntikkan skrip anti-copy teks soal tanpa mengganggu pengetikan jawaban formulir
+  /// Menyuntikkan skrip anti-copy teks soal secara idempoten tanpa mengganggu pengetikan jawaban formulir
   void _injectAntiCopyProtection() {
     if (_webViewController == null) return;
     const jsScript = '''
       (function() {
+        if (window.__netriAntiCopyInstalled) return;
+        window.__netriAntiCopyInstalled = true;
         // Blokir menu konteks selain pada kotak isian
         document.addEventListener('contextmenu', function(e) {
           var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
@@ -539,12 +610,26 @@ class _ExamSessionScreenState extends State<ExamSessionScreen>
     );
   }
 
+  /// Membangun WebView menggunakan Hybrid Composition di Android agar tidak membeku saat Lock Task + FLAG_SECURE
+  Widget _buildNativeWebView(WebViewController controller) {
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        controller.platform is AndroidWebViewController) {
+      return WebViewWidget.fromPlatformCreationParams(
+        params: AndroidWebViewWidgetCreationParams(
+          controller: controller.platform,
+          displayWithHybridComposition: true,
+        ),
+      );
+    }
+    return WebViewWidget(controller: controller);
+  }
+
   Widget _buildExamBody() {
     Widget content;
     if (_isNativeMobilePlatform && _webViewController != null) {
       content = Stack(
         children: [
-          WebViewWidget(controller: _webViewController!),
+          _buildNativeWebView(_webViewController!),
           if (_isLoadingForm)
             Positioned(
               top: 0,
@@ -556,8 +641,40 @@ class _ExamSessionScreenState extends State<ExamSessionScreen>
               ),
             ),
           if (_isLoadingForm && _webLoadError == null)
-            const Center(
-              child: CircularProgressIndicator(),
+            Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: NetriSpacing.space4,
+                  vertical: NetriSpacing.space3,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withAlpha(185),
+                  borderRadius: BorderRadius.circular(NetriRadius.md),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: NetriSpacing.space2),
+                    Text(
+                      'Memuat lembar soal... ($_loadingProgress%)',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           if (_webLoadError != null) _buildHotspotErrorOverlay(),
         ],

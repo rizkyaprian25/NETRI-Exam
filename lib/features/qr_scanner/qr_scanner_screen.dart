@@ -13,7 +13,11 @@ class QrScannerScreen extends StatefulWidget {
 }
 
 class _QrScannerScreenState extends State<QrScannerScreen> {
-  final MobileScannerController _controller = MobileScannerController();
+  // Batasi pemindaian hanya ke format QR Code untuk menghemat CPU dan memori kamera
+  final MobileScannerController _controller = MobileScannerController(
+    formats: const [BarcodeFormat.qrCode],
+    detectionSpeed: DetectionSpeed.noDuplicates,
+  );
   bool _isScanned = false;
 
   @override
@@ -22,12 +26,17 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
     super.dispose();
   }
 
-  void _onDetect(BarcodeCapture capture) {
+  Future<void> _onDetect(BarcodeCapture capture) async {
     if (_isScanned) return;
     for (final barcode in capture.barcodes) {
       final value = barcode.rawValue;
       if (value != null && value.trim().isNotEmpty) {
         _isScanned = true;
+        // Hentikan sesi kamera terlebih dahulu agar CPU dan RAM bebas saat membuka soal ujian
+        try {
+          await _controller.stop();
+        } catch (_) {}
+        if (!mounted) return;
         Navigator.of(context).pop(value.trim());
         break;
       }
